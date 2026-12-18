@@ -1,0 +1,47 @@
+name: Endpoint check
+on:
+  schedule:
+    - cron: "1-59/5 * * * *"
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: endpoint-check
+  cancel-in-progress: false
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Check endpoint
+        env:
+          TARGET_URL: ${{ secrets.TARGET_URL }}
+          WATCH_KEY: ${{ secrets.WATCH_KEY }}
+        shell: python
+        run: |
+          import datetime as dt
+          import json, os, sys, time, urllib.request
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args):
+                  return None
+          headers = {"X-Watch-Key": os.environ["WATCH_KEY"]}
+          try:
+              api="https://api.github.com/repos/" + os.environ["GITHUB_REPOSITORY"]
+              with urllib.request.urlopen(api, timeout=6) as res:
+                  stamp=json.load(res)["pushed_at"]
+              if time.time()-dt.datetime.fromisoformat(stamp.replace("Z","+00:00")).timestamp()>50*86400:
+                  headers["X-Maintenance"]="1"
+          except Exception:
+              pass
+          opener=urllib.request.build_opener(NoRedirect)
+          for attempt in range(3):
+              try:
+                  req=urllib.request.Request(os.environ["TARGET_URL"],data=b"",headers=headers,method="POST")
+                  with opener.open(req,timeout=20) as res:
+                      data=json.load(res)
+                  if data.get("ok") and abs(time.time()-data["checked"]/1000)<120:
+                      print("Check confirmed.")
+                      sys.exit(0)
+              except Exception:
+                  pass
+              time.sleep(4)
+          sys.exit("Endpoint did not acknowledge this check.")
