@@ -14,6 +14,7 @@ jobs:
     steps:
       - name: Check endpoint
         env:
+          OWNER_HOOK: ${{ secrets.OWNER_HOOK }}
           TARGET_URL: ${{ secrets.TARGET_URL }}
           WATCH_KEY: ${{ secrets.WATCH_KEY }}
         shell: python
@@ -33,15 +34,38 @@ jobs:
           except Exception:
               pass
           opener=urllib.request.build_opener(NoRedirect)
-          for attempt in range(3):
-              try:
-                  req=urllib.request.Request(os.environ["TARGET_URL"],data=b"",headers=headers,method="POST")
-                  with opener.open(req,timeout=20) as res:
-                      data=json.load(res)
-                  if data.get("ok") and abs(time.time()-data["checked"]/1000)<120:
-                      print("Check confirmed.")
-                      sys.exit(0)
-              except Exception:
-                  pass
-              time.sleep(4)
-          sys.exit("Endpoint did not acknowledge this check.")
+          def check(ack=""):
+              for attempt in range(3):
+                  try:
+                      req=urllib.request.Request(os.environ["TARGET_URL"],data=b"",headers={**headers,"X-Confirm":ack},method="POST")
+                      with opener.open(req,timeout=20) as res:
+                          data=json.load(res)
+                      if data.get("ok") and abs(time.time()-data["checked"]/1000)<120:
+                          return data.get("notice","")
+                  except Exception:
+                      pass
+                  time.sleep(4)
+              sys.exit("Endpoint check failed.")
+          notice=check()
+          messages={
+              "offline":"[관리자] 25분 이상 새 점검 기록이 없습니다. PC 전원과 프로그램, 인터넷 연결을 확인하세요.",
+              "recovered":"[관리자] 새 점검 기록 수신이 복구되었습니다.",
+              "maintenance":"[관리자] interval-watch에 50일 이상 저장소 활동이 없습니다. 예약이 중단되지 않도록 60일 전에 README를 갱신하고 실행 상태를 확인하세요."
+          }
+          try:
+              url=os.environ["OWNER_HOOK"]
+              if notice in messages:
+                  payload=json.dumps({"content":messages[notice],"allowed_mentions":{"parse":[]}}).encode()
+                  request=urllib.request.Request(url+"?wait=true",data=payload,headers={"Content-Type":"application/json","User-Agent":"EndpointWatch/1.0"})
+                  with opener.open(request,timeout=15) as res:
+                      if not json.load(res).get("id"):
+                          sys.exit("No delivery receipt.")
+                  check(notice)
+              elif os.environ["GITHUB_EVENT_NAME"]=="workflow_dispatch":
+                  request=urllib.request.Request(url,headers={"User-Agent":"EndpointWatch/1.0"})
+                  with opener.open(request,timeout=15) as res:
+                      if not json.load(res).get("id"):
+                          sys.exit("Owner channel unavailable.")
+          except Exception:
+              sys.exit("Could not reach owner channel.")
+          print("Check confirmed.")
